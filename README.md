@@ -1,6 +1,6 @@
 # Embedded Linux-Based Peripheral Control on Zynq UltraScale+
 
-**Platform:** Xilinx Zynq UltraScale+ MPSoC (AXU2CG) | **OS:** PetaLinux 2020.1 | **Tools:** Vivado, XSCT
+**Board:** ALINX AXU2CG (Zynq UltraScale+ XCZU2CG) | **OS:** PetaLinux 2020.1 | **Tools:** Vivado, XSCT, PuTTY
 
 A custom PetaLinux system booted **entirely from RAM over JTAG** (no SD card / QSPI), controlling FPGA-side (PL) LEDs and push-buttons from Linux user space through `sysfs`.
 
@@ -25,7 +25,7 @@ A custom PetaLinux system booted **entirely from RAM over JTAG** (no SD card / Q
 │       ├── key_led_control.sh    # Mirror push-button (gpio510) onto LED (gpio511)
 │       └── led_blink.sh          # Blink LED on gpio511
 ├── docs/
-│   └── images/                   # Block design, boot log, test photos
+│   └── images/                   # Block design, build output, XSCT, boot log, test photo
 └── README.md
 ```
 
@@ -45,20 +45,27 @@ The goal was to bypass the traditional SD-card boot flow and set up a fast JTAG-
 ## 🛠️ System Architecture
 
 ### 1. Hardware Design (Vivado)
-The Processing System (PS) connects to the Programmable Logic (PL) through an AXI interconnect.
-
-* **Processor:** Zynq UltraScale+ MPSoC (Cortex-A53), with DDR4 and UART configured
-* **AXI GPIO 0:** Output → board LED (`W13`)
-* **AXI GPIO 1:** Input ← board key (`AA13`)
-* **UART:** Serial console access
 
 ![Vivado Block Design](docs/images/Block_Design.png)
 *Figure 1: Vivado IP Integrator block design.*
 
+| Block | Instance | Role |
+|-------|----------|------|
+| Zynq UltraScale+ MPSoC | `zynq_ultra_ps_e_0` | Cortex-A53 PS. Drives the PL through the **M_AXI_HPM0_LPD** master port and supplies the PL clock (`pl_clk0`) and reset (`pl_resetn0`). `SDIO_1` is enabled. |
+| AXI Interconnect | `ps8_0_axi_periph` | 1 slave → 2 masters. `M00_AXI` → `axi_gpio_0`, `M01_AXI` → `axi_gpio_1`. |
+| Processor System Reset | `rst_ps8_0_99M` | Synchronises `pl_resetn0` to the ~100 MHz `pl_clk0` domain and drives the interconnect/peripheral resets. |
+| AXI GPIO (output) | `axi_gpio_0` | 1-bit output → external port **`leds`** (pin `W13`). |
+| AXI GPIO (input) | `axi_gpio_1` | 1-bit input ← external port **`keys`** (pin `AA13`). Its interrupt `ip2intc_irpt` is wired to the PS `pl_ps_irq0`. |
+
+All I/O uses `LVCMOS33`, and the bitstream is compressed (`BITSTREAM.GENERAL.COMPRESS TRUE`).
+
 ### 2. Software Stack (PetaLinux)
 PetaLinux 2020.1 (Yocto-based), with the root filesystem configured as **INITRAMFS** so the whole OS (`image.ub`) can be loaded into DDR over JTAG.
 
-Build outputs:
+![Generated Build Files](docs/images/Generated_Files.jpeg)
+*Figure 2: `images/linux` output directory after `petalinux-build`.*
+
+Files used for the JTAG boot:
 
 | File | Purpose |
 |------|---------|
@@ -68,10 +75,9 @@ Build outputs:
 | `bl31.elf` | ARM Trusted Firmware (EL3 secure monitor) |
 | `u-boot.elf` | Second-stage bootloader |
 | `system.dtb` | Device tree |
-| `image.ub` | FIT image: Linux kernel + INITRAMFS |
+| `image.ub` | FIT image: gzip-compressed kernel + `petalinux-image-minimal` ramdisk + DTB |
 
-![Generated Build Files](docs/images/Generated_Files.jpeg)
-*Figure 2: PetaLinux output directory containing the boot files.*
+The build also produces `Image`, `vmlinux`, `rootfs.cpio.gz`, `rootfs.tar.gz`, `rootfs.jffs2`, `boot.scr` and QEMU device trees. These are not needed for the JTAG flow.
 
 ---
 
@@ -92,17 +98,20 @@ cd plnx
 petalinux-config --get-hw-description=<path-to>/hardware/prebuilt/
 # Image Packaging Configuration -> Root filesystem type -> INITRAMFS
 petalinux-build
-petalinux-package --boot --fsbl images/linux/zynqmp_fsbl.elf --u-boot --fpga images/linux/system.bit --force
 ```
 
 ### 3. Boot over JTAG (XSCT)
-Edit the `cd` path at the top of [software/xsct/jtag_boot.tcl](software/xsct/jtag_boot.tcl) to point at your `images/linux` directory, then in XSCT:
+Copy the files from `images/linux` (plus `psu_init.tcl` from the hardware export) into one folder. Edit the `cd` path at the top of [software/xsct/jtag_boot.tcl](software/xsct/jtag_boot.tcl) to point at that folder, then in XSCT:
 ```tcl
 source software/xsct/jtag_boot.tcl
 ```
-Load order: **bitstream → PMU firmware → `psu_init` → FSBL → device tree → U-Boot → ATF**.
 
-When U-Boot starts, stop autoboot in the serial terminal (PuTTY), load the kernel from XSCT, then boot it:
+![XSCT Command Sequence](docs/images/XSCT_commands.jpeg)
+*Figure 3: XSCT console. The script connects to `hw_server` (`tcp:127.0.0.1:3121`), resets the PSU, programs `system.bit` and downloads `pmufw.elf` to the MicroBlaze PMU.*
+
+The script then runs `psu_init` (clocks, DDR, MIO), loads the FSBL to A53 #0, places `system.dtb` at `0x100000`, and loads U-Boot and ATF.
+
+When U-Boot starts, press a key in the serial terminal (PuTTY, 115200 baud) to stop autoboot. Then load the kernel from XSCT and boot it:
 ```tcl
 # XSCT
 targets -set -nocase -filter {name =~ "*A53 #0*"}
@@ -110,14 +119,16 @@ dow -data "image.ub" 0x10000000
 ```
 ```
 # U-Boot (serial console)
-bootm 0x10000000
+ZynqMP> bootm 0x10000000
 ```
 
-![XSCT Command Sequence](docs/images/XSCT_commands.jpeg)
-*Figure 3: XSCT console.*
-
 ![PuTTY Boot Log](docs/images/Booting.jpeg)
-*Figure 4: U-Boot unpacking the FIT image and booting the Linux kernel.*
+*Figure 4: Serial boot log.*
+
+The boot log confirms:
+* **FSBL 2020.1** → **ATF BL31 v2.2** running on XCZU2CG at `0xfffea000` → **U-Boot 2020.01**
+* `DRAM: 2 GiB`, `PMUFW: v1.1`, `EL Level: EL2`, **`Bootmode: JTAG_MODE`**
+* `bootm 0x10000000` loads the FIT image: an AArch64 gzip kernel (7.8 MiB, load/entry `0x00080000`, SHA-256 verified) and the `petalinux-image-minimal` ramdisk
 
 ### 4. Control the peripherals
 Log in as `root`, copy the scripts to the board, and run:
@@ -126,21 +137,21 @@ sh key_led_control.sh   # LED follows the push-button
 sh led_blink.sh         # LED blinks at 1 Hz
 ```
 
-| Linux GPIO | Direction | Peripheral |
-|-----------|-----------|------------|
-| `gpio511` | out | LED (active-low) |
-| `gpio510` | in  | Push-button |
+| Linux GPIO | Direction | Peripheral | Package pin |
+|-----------|-----------|------------|-------------|
+| `gpio511` | out | PL LED (active-low) | `W13` |
+| `gpio510` | in  | PL push-button | `AA13` |
 
 ---
 
 ## 🧪 Results
 
-* **Boot:** The kernel reaches the `petalinux login:` prompt over JTAG in under 20 seconds.
-* **Output control:** A shell script toggles the hardware LED automatically.
-* **Input processing:** The state of the physical push-button is read and mirrored to the LED, showing two-way hardware-software communication.
-
 ![Hardware Testing](docs/images/Testing.jpeg)
-*Figure 5: Physical validation on the board.*
+*Figure 5: AXU2CG board with the JTAG cable and USB-UART connected. Pressing the PL key lights the PL LED, driven from Linux user space by `key_led_control.sh`.*
+
+* **Boot:** The kernel reaches the `petalinux login:` prompt over JTAG in under 20 seconds.
+* **Output control:** `led_blink.sh` toggles the LED automatically.
+* **Input processing:** The push-button state is read through `sysfs` and mirrored to the LED, showing two-way hardware-software communication.
 
 ---
 
