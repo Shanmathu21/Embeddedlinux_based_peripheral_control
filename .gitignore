@@ -18,11 +18,11 @@ hardware/vivado_project/*.srcs/sources_1/bd/*/ui/
 NA/
 
 # ---- PetaLinux build output ----
-build/
-images/
-components/
-sstate-cache/
-downloads/
+/build/
+/images/
+/components/
+/sstate-cache/
+/downloads/
 
 # ---- OS / editor ----
 .DS_Store
