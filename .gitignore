@@ -1,0 +1,30 @@
+# ---- Vivado project (regenerate from hardware/design_1.tcl) ----
+hardware/vivado_project/*.runs/
+hardware/vivado_project/*.cache/
+hardware/vivado_project/*.hw/
+hardware/vivado_project/*.ip_user_files/
+hardware/vivado_project/*.sim/
+hardware/vivado_project/*.gen/
+hardware/vivado_project/*.srcs/sources_1/bd/*/ip/
+hardware/vivado_project/*.srcs/sources_1/bd/*/ipshared/
+hardware/vivado_project/*.srcs/sources_1/bd/*/sim/
+hardware/vivado_project/*.srcs/sources_1/bd/*/synth/
+hardware/vivado_project/*.srcs/sources_1/bd/*/hw_handoff/
+hardware/vivado_project/*.srcs/sources_1/bd/*/ui/
+*.jou
+*.log
+*.str
+.Xil/
+NA/
+
+# ---- PetaLinux build output ----
+build/
+images/
+components/
+sstate-cache/
+downloads/
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+.vscode/
